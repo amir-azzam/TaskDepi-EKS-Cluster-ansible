@@ -1,0 +1,76 @@
+---
+- name: Full EKS Provisioning and Deployment
+  hosts: cluster1
+  become: yes
+  vars:
+    region: "us-east-1"
+    cluster_name: "DevOpsCluster"
+    role_arn: "arn:aws:iam::533590176269:role/EKSRole"
+    ansible_user_home: "/home/ubuntu"
+
+  tasks:
+    - name: Update apt cache and install unzip
+      apt:
+        name: unzip
+        state: present
+        update_cache: yes
+
+    - name: Install AWS CLI v2
+      block:
+        - name: Download AWS CLI zip
+          get_url:
+            url: https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+            dest: /tmp/awscliv2.zip
+
+        - name: Unarchive AWS CLI
+          unarchive:
+            src: /tmp/awscliv2.zip
+            dest: /tmp
+            remote_src: yes
+
+        - name: Run AWS CLI installer
+          command: /tmp/aws/install --update
+          args:
+            creates: /usr/local/bin/aws
+
+    - name: Install kubectl
+      get_url:
+        url: "https://s3.us-west-2.amazonaws.com/amazon-eks/1.31.0/2024-09-12/bin/linux/amd64/kubectl"
+        dest: /usr/local/bin/kubectl
+        mode: '0755'
+
+    - name: Ensure .kube directory exists
+      file:
+        path: "{{ ansible_user_home }}/.kube"
+        state: directory
+        owner: ubuntu
+        group: ubuntu
+        mode: '0700'
+
+    - name: Generate kubeconfig via IAM Role
+      become_user: ubuntu
+      command: >
+        aws eks update-kubeconfig 
+        --region {{ region }} 
+        --name {{ cluster_name }} 
+        --role-arn {{ role_arn }}
+      register: kubeconfig_result
+      changed_when: "'Updated context' in kubeconfig_result.stdout"
+
+    - name: Copy Kubernetes manifests to EC2
+      copy:
+        src: "{{ item }}"
+        dest: "{{ ansible_user_home }}/{{ item }}"
+        owner: ubuntu
+        group: ubuntu
+        mode: '0644'
+      loop:
+        - deployment.yaml
+        - service.yaml
+
+    - name: Apply Manifests to EKS
+      become_user: ubuntu
+      command: "kubectl apply -f {{ ansible_user_home }}/{{ item }}"
+      loop:
+        - deployment.yaml
+        - service.yaml
